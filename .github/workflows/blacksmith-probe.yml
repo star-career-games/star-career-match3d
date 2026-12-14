@@ -1,0 +1,32 @@
+name: Blacksmith runner probe
+
+# Short manual probe: print runner specs and disk only.
+# Purpose: verify Blacksmith 16-vCPU runner works for this org
+# before committing free minutes to a long Unreal build.
+# Manual only — never runs on push.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - name: Print runner specs and disk
+        run: |
+          set -e
+          echo "=== CPU ==="
+          nproc
+          lscpu | grep -E 'Model name|^CPU\(s\):' || true
+          echo "=== Memory ==="
+          free -h
+          echo "=== Disk ==="
+          df -h /
+          df -h "$GITHUB_WORKSPACE" || true
+          echo "=== OS ==="
+          uname -a
+          cat /etc/os-release | head -3
+          echo "=== Tools ==="
+          docker --version || echo "docker: not found"
+          git --version
