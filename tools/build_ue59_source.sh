@@ -28,10 +28,32 @@ LOG="${BUILD_LOG:-/tmp/ue59-build.log}"
 # exit annotates even without an explicit fail() call.
 exec 3>&1 4>&2
 ANNOTATED=0
+STAGE_ANNOTATED=0
+STAGE_LOG_OFFSET=0
 TEE_PID=""
 FIFO=""
 elapsed() { echo $(( ($(date +%s) - START_TS) / 60 )); }
-stage() { STAGE="$1"; echo "=== STAGE $STAGE at +$(elapsed)m $(date -u +%FT%TZ) ==="; df -h / | tail -1; }
+stage() {
+  STAGE="$1"
+  STAGE_LOG_OFFSET=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+  echo "=== STAGE $STAGE at +$(elapsed)m $(date -u +%FT%TZ) ==="
+  df -h / | tail -1
+}
+# Job logs need auth via the public API, so on ANY stage failure the tail
+# of that stage's own output goes into a ::error:: annotation (visible via
+# API), same pattern as APT-FAIL. Avrea run 49364894348 passed apt and
+# died inside android-sdk with only "process exited rc=1" visible.
+annotate_stage_tail() { # idempotent; call AFTER flush_log so $LOG is complete
+  [ "$STAGE_ANNOTATED" -eq 0 ] || return 0
+  STAGE_ANNOTATED=1
+  local tail_txt
+  tail_txt=$(tail -n +"$(( STAGE_LOG_OFFSET + 1 ))" "$LOG" 2>/dev/null | tail -n 40 | tail -c 6000)
+  [ -n "$tail_txt" ] || tail_txt=$(tail -n 40 "$LOG" 2>/dev/null | tail -c 6000)
+  [ -n "$tail_txt" ] || tail_txt="(stage log empty)"
+  tail_txt=${tail_txt//%/%25}; tail_txt=${tail_txt//$'\r'/%0D}
+  tail_txt=${tail_txt//$'\n'/%0A}
+  printf '::error::STAGE-FAIL stage=%s tail:%%0A%s\n' "$STAGE" "$tail_txt" >&3
+}
 flush_log() {
   # Restore real fds (closes the FIFO write end -> tee sees EOF after
   # draining), then wait bounded for tee so $LOG is complete on disk.
@@ -64,12 +86,14 @@ on_exit() {
   trap - EXIT ERR INT TERM
   [ "$rc" -eq 0 ] || annotate_fail "process exited rc=$rc (no explicit fail call)" "$rc"
   flush_log
+  [ "$rc" -eq 0 ] || annotate_stage_tail
   exit "$rc"
 }
 fail() {
   trap - ERR
   annotate_fail "$1" 1
   flush_log
+  annotate_stage_tail
   { echo "ERROR-CONTEXT-BEGIN"; tail -n 60 "$LOG" 2>/dev/null; echo "ERROR-CONTEXT-END"; } >&3
   exit 1
 }
@@ -221,7 +245,7 @@ echo "apt stage OK"
 stage android-sdk
 export JAVA_HOME="$HOME/jdk21"
 if [ ! -x "$JAVA_HOME/bin/java" ]; then
-  curl -sL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk.tar.gz
+  curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk.tar.gz
   mkdir -p "$JAVA_HOME" && tar xzf /tmp/jdk.tar.gz -C "$JAVA_HOME" --strip-components=1
 fi
 export PATH="$JAVA_HOME/bin:$PATH"; java -version
@@ -229,7 +253,7 @@ export ANDROID_HOME="$HOME/android-sdk" ANDROID_SDK_ROOT="$HOME/android-sdk"
 export NDKROOT="$ANDROID_HOME/ndk/27.2.12479018" NDK_ROOT="$NDKROOT"
 if [ ! -d "$NDKROOT" ]; then
   mkdir -p "$ANDROID_HOME/cmdline-tools"
-  curl -sL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
+  curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
   unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
   mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
   yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
