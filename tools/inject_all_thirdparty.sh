@@ -63,6 +63,22 @@ while IFS= read -r -d '' entry; do
   [ -f "$UE/$f" ] || root_files+=("$f")
 done < <(git -C "$TMP/ue" ls-tree -z HEAD -- Engine/Source/ThirdParty/)
 
+# File-level inventory: run 49349406151 proved a stripped
+# *.Build.cs inside a PRESENT dir (GoogleGameSDK) is invisible to
+# dir-only diff. Enumerate every module definition file too.
+git -C "$TMP/ue" ls-tree -r -z --name-only HEAD -- Engine/Source/ThirdParty \
+  > "$TMP/src-files.txt" || { echo "ERROR: ls-tree files failed"; exit 23; }
+missing_files=(); files_total=0; files_present=0
+while IFS= read -r -d '' f; do
+  case "$f" in *.Build.cs) ;; *) continue;; esac
+  files_total=$((files_total+1))
+  if [ -f "$UE/$f" ]; then files_present=$((files_present+1)); continue; fi
+  covered=0
+  for q in ${missing[@]+"${missing[@]}"}; do case "$f" in "$q"/*) covered=1;; esac; done
+  [ "$covered" = 1 ] && continue
+  missing_files+=("$f")
+done < "$TMP/src-files.txt"
+
 for entry in $EXTRA_PATHS; do
   dir="${entry%%:*}"; sentinel="${entry#*:}"
   if [ -f "$UE/Engine/$sentinel" ]; then echo "path $dir: PRESENT"
@@ -70,9 +86,11 @@ for entry in $EXTRA_PATHS; do
 done
 
 echo "thirdparty dirs in source: $total, present in image: $present"
+echo "thirdparty Build.cs in source: $files_total, present in image: $files_present"
 printf 'missing subtree: %s\n' ${missing[@]+"${missing[@]}"}
 printf 'missing root file: %s\n' ${root_files[@]+"${root_files[@]}"}
-if [ "${#missing[@]}" = 0 ] && [ "${#root_files[@]}" = 0 ]; then
+printf 'missing Build.cs: %s\n' ${missing_files[@]+"${missing_files[@]}"}
+if [ "${#missing[@]}" = 0 ] && [ "${#root_files[@]}" = 0 ] && [ "${#missing_files[@]}" = 0 ]; then
   echo "nothing missing, no injection needed"
   echo "PHASE: inject-all-thirdparty-done"; exit 0
 fi
@@ -82,6 +100,7 @@ fi
 patterns=()
 for p in ${missing[@]+"${missing[@]}"}; do patterns+=("/$p/"); done
 for f in ${root_files[@]+"${root_files[@]}"}; do patterns+=("/$f"); done
+for f in ${missing_files[@]+"${missing_files[@]}"}; do patterns+=("/$f"); done
 git -C "$TMP/ue" sparse-checkout set --no-cone "${patterns[@]}" \
   || { echo "ERROR: sparse-checkout failed"; exit 24; }
 for p in ${missing[@]+"${missing[@]}"}; do
@@ -96,6 +115,11 @@ for f in ${root_files[@]+"${root_files[@]}"}; do
   cp -a "$TMP/ue/$f" "$UE/$f" || { echo "ERROR: copy $f failed"; exit 25; }
   echo "restored $f"
 done
+for f in ${missing_files[@]+"${missing_files[@]}"}; do
+  mkdir -p "$UE/$(dirname "$f")"
+  cp -a "$TMP/ue/$f" "$UE/$f" || { echo "ERROR: copy $f failed"; exit 25; }
+  echo "restored $f"
+done
 echo "thirdparty size in image now: $(du -sh "$TP" | cut -f1)"
 
 # Post-check: every source dir must now exist in the image.
@@ -103,6 +127,10 @@ fail=0
 while IFS= read -r d; do
   [ -d "$UE/$d" ] || { echo "post STILL MISSING: $d"; fail=1; }
 done < "$TMP/src-dirs.txt"
+while IFS= read -r -d '' f; do
+  case "$f" in *.Build.cs) ;; *) continue;; esac
+  [ -f "$UE/$f" ] || { echo "post STILL MISSING FILE: $f"; fail=1; }
+done < "$TMP/src-files.txt"
 for entry in $EXTRA_PATHS; do
   dir="${entry%%:*}"; sentinel="${entry#*:}"
   if [ -f "$UE/Engine/$sentinel" ]; then echo "post $dir: PRESENT"
@@ -111,5 +139,5 @@ for entry in $EXTRA_PATHS; do
   else echo "post $dir: absent from source ref too (warn)"; fi
 done
 [ "$fail" = 0 ] || { echo "ERROR: injection incomplete"; exit 26; }
-echo "post-check: all source ThirdParty dirs present"
+echo "post-check: all source ThirdParty dirs and Build.cs files present"
 echo "PHASE: inject-all-thirdparty-done"
