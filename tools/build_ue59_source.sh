@@ -280,10 +280,28 @@ grep EngineAssociation "$PROJ"
 
 stage ue-setup
 cd "$UE"
-timeout 90m ./Setup.sh --force --include=Android --exclude=Win64 --exclude=Mac \
-  --exclude=IOS --exclude=TVOS --exclude=VisionOS --exclude=Wasm \
-  --exclude=LinuxArm64 || timeout 90m ./Setup.sh --force --include=Android \
-  || fail "Setup.sh failed"
+# UE 5.9 GitDependencies does NOT parse --include/--all (they remain in
+# ArgsList -> "Invalid command line parameter" -> bHelp -> return 0):
+# Setup exits 0 printing help, downloads NOTHING, writes no
+# .uedependencies marker, and GenerateProjectFiles then refuses with
+# "Please run Setup to download dependencies" (Avrea run 49365831458).
+# Only --exclude=<folder> is parsed, so exclude the platforms we do
+# not need and let Android+Linux download by default. Verify the
+# marker afterwards so a silent no-op Setup can never pass again.
+run_setup() {
+  timeout 90m ./Setup.sh --force --exclude=Win64 --exclude=Mac \
+    --exclude=IOS --exclude=TVOS --exclude=VisionOS --exclude=Wasm \
+    --exclude=LinuxArm64
+}
+run_setup || run_setup || fail "Setup.sh failed"
+if [ ! -f "$UE/.uedependencies" ] && [ ! -f "$UE/.ue4dependencies" ]; then
+  echo "Setup exited 0 but wrote no .uedependencies marker; retrying once"
+  run_setup || fail "Setup.sh retry failed"
+fi
+[ -f "$UE/.uedependencies" ] || [ -f "$UE/.ue4dependencies" ] \
+  || fail "Setup dependencies not downloaded: .uedependencies marker missing after Setup"
+ls -lh "$UE/.uedependencies" 2>/dev/null || ls -lh "$UE/.ue4dependencies"
+echo "ue-setup OK: dependencies marker present"
 rm -rf "$UE/Templates" "$UE/Samples" "$UE/FeaturePacks" 2>/dev/null || true
 
 stage generate-project-files
