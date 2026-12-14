@@ -393,11 +393,27 @@ timeout 240m ./Engine/Build/BatchFiles/Linux/Build.sh UnrealEditor Linux Develop
 stage android-package
 timeout 180m "$UE/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun \
   -project="$PROJ" -platform=Android -clientconfig=Development \
-  -build -cook -stage -pak -archive -archivedirectory="$OUT" \
+  -build -cook -stage -pak -package -archive -archivedirectory="$OUT" \
   -noP4 -unattended -utf8output || fail "BuildCookRun Android failed"
 
 stage verify-output
 find "$OUT" -type f \( -name '*.apk' -o -name '*.aab' \) -exec ls -lh {} \;
 APK=$(find "$OUT" -name '*.apk' | head -1)
 [ -n "$APK" ] || fail "no APK produced under $OUT"
+# Run 49411957468 produced a 121MB APK that installed but died on
+# launch: "Failed to open descriptor file
+# ../../../StarCareerMatch3D/StarCareerMatch3D.uproject" — the data
+# container carrying the descriptor was not readable on device.
+# Never upload such an APK again without evidence: list the APK
+# assets, require a data container asset (.pak/.obb/.utoc) inside
+# the APK (bPackageDataInsideApk=True), and print the staged
+# command line if present, so the next failure is diagnosable from
+# the log instead of from the phone.
+echo "APK assets:"
+unzip -l "$APK" | grep -iE 'assets/|\.pak|\.obb|\.utoc|\.ucas|UECommandLine' || true
+if ! unzip -l "$APK" | grep -qiE '\.(pak|obb|utoc)([[:space:]]|$)'; then
+  fail "APK has no data container asset (.pak/.obb/.utoc): descriptor would not be found on device"
+fi
+echo "UECommandLine.txt in APK (if any):"
+unzip -p "$APK" 'assets/UECommandLine.txt' 2>/dev/null || echo "(none in assets)"
 echo "=== BUILD SUCCESS elapsed=$(elapsed)m apk=$APK ==="

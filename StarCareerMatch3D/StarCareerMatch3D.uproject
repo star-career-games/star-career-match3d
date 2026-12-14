@@ -1,14 +1,23 @@
 {
-	"FileVersion": 3,
-	"EngineAssociation": "5.6",
 	"Category": "Games",
-	"Description": "Star Career 3D match prototype (Unreal Engine). Unverified skeleton prepared before engine availability; see ../UNREAL.md.",
+	"Description": "Star Career 3D match prototype (Unreal Engine 5.9).",
+	"EngineAssociation": "5.9",
+	"FileVersion": 3,
 	"Modules": [
 		{
+			"LoadingPhase": "Default",
 			"Name": "StarCareerMatch3D",
-			"Type": "Runtime",
-			"LoadingPhase": "Default"
+			"Type": "Runtime"
 		}
 	],
-	"TargetPlatforms": [ "Android", "Linux" ]
+	"Plugins": [
+		{
+			"Enabled": false,
+			"Name": "AndroidFileServer"
+		}
+	],
+	"TargetPlatforms": [
+		"Android",
+		"Linux"
+	]
 }
