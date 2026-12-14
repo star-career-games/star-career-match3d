@@ -49,6 +49,24 @@ UE="$UE" bash /workspace/tools/inject_all_thirdparty.sh \
   || fail "inject_all_thirdparty.sh failed" 18
 [ -d "$UE/Engine/Build/Android/Java" ] || fail "Engine/Build/Android/Java still missing after injection" 12
 
+phase "force-source-build"
+# Run 14: RulesError passed, then "Missing precompiled manifest for
+# BuildSettings" — dev-slim is an installed/precompiled distribution
+# (Engine/Build/InstalledBuild.txt present => Unreal.IsEngineInstalled()
+# true in EpicGames.Build/Unreal.cs), so UBT marks engine modules
+# bUsePrecompiled and demands precompiled manifests that were trimmed
+# for Android. There is no -UsePrecompiled=false flag (BuildConfiguration
+# only defines -UsePrecompiled to enable it); the supported switch is
+# the marker file itself. Removing it makes UBT treat the image as a
+# source build and compile engine modules from the injected source.
+# Preflight: print marker state before/after and the effective flags.
+MARKER="$UE/Engine/Build/InstalledBuild.txt"
+echo "InstalledBuild.txt present before: $([ -f "$MARKER" ] && echo yes || echo no)"
+rm -f "$MARKER" || fail "could not remove InstalledBuild.txt" 19
+[ ! -f "$MARKER" ] || fail "InstalledBuild.txt still present after rm" 19
+echo "InstalledBuild.txt present after: no (source build forced)"
+echo "UBT flags: -nocompileeditor (prebuilt editor kept for cook) -build -cook -stage -pak -archive; no -UsePrecompiled"
+
 phase "buildcookrun-android"
 chown -R ue4 /workspace /opt/android-sdk /opt/jdk21 || true
 runuser -u ue4 -- env JAVA_HOME=/opt/jdk21 ANDROID_HOME=/opt/android-sdk \
