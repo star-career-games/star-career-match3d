@@ -15,18 +15,82 @@ else PROJ="$REPO/StarCareerMatch3D.uproject"; fi
 UE="${UE_DIR:-$HOME/UE59}"
 OUT="${OUT_DIR:-$HOME/out}"
 LOG="${BUILD_LOG:-/tmp/ue59-build.log}"
-mkdir -p "$OUT" "$(dirname "$LOG")"
-exec > >(tee -a "$LOG") 2>&1
-
+# LOGGING-BEGIN
+# Failure annotations must survive a FAST exit. The old
+# `exec > >(tee -a "$LOG")` process substitution is asynchronous: on a
+# quick failure the shell exited before tee drained the pipe, so the
+# ::error::FAILED line was swallowed and only the runner's generic
+# "exit code 1" annotation reached the API (Avrea run 49364263950, 18s).
+# Fix: keep the runner's real stdout/stderr on fd 3/4, write the failure
+# annotation DIRECTLY to fd 3 (bypassing tee, unconditional, before any
+# other exit work), run tee from a FIFO with a known PID so it can be
+# drained-and-waited (bounded) before exit, and trap EXIT so ANY nonzero
+# exit annotates even without an explicit fail() call.
+exec 3>&1 4>&2
+ANNOTATED=0
+TEE_PID=""
+FIFO=""
 elapsed() { echo $(( ($(date +%s) - START_TS) / 60 )); }
 stage() { STAGE="$1"; echo "=== STAGE $STAGE at +$(elapsed)m $(date -u +%FT%TZ) ==="; df -h / | tail -1; }
+flush_log() {
+  # Restore real fds (closes the FIFO write end -> tee sees EOF after
+  # draining), then wait bounded for tee so $LOG is complete on disk.
+  exec 1>&3 2>&4
+  if [ -n "$TEE_PID" ]; then
+    local i=0
+    while kill -0 "$TEE_PID" 2>/dev/null && [ "$i" -lt 50 ]; do
+      sleep 0.1; i=$((i + 1))
+    done
+    kill "$TEE_PID" 2>/dev/null || true
+    wait "$TEE_PID" 2>/dev/null || true
+    TEE_PID=""
+  fi
+  [ -n "$FIFO" ] && rm -f "$FIFO"
+  FIFO=""
+}
+annotate_fail() { # $1 = reason, $2 = exit code (default 1); idempotent
+  [ "$ANNOTATED" -eq 0 ] || return 0
+  ANNOTATED=1
+  local reason="$1" line
+  reason=${reason//%/%25}; reason=${reason//$'\r'/%0D}; reason=${reason//$'\n'/%0A}
+  line="::error::FAILED stage=$STAGE elapsed=$(elapsed)m exit_code=${2:-1} reason=$reason"
+  printf '%s\n' "$line" >&3
+  # Best-effort copy into the tee'd log too; the fd-3 copy above is the
+  # one that must reach the runner, so never let this copy kill us.
+  ( trap '' PIPE; printf '%s\n' "$line" ) 2>/dev/null || true
+}
+on_exit() {
+  local rc=$?
+  trap - EXIT ERR INT TERM
+  [ "$rc" -eq 0 ] || annotate_fail "process exited rc=$rc (no explicit fail call)" "$rc"
+  flush_log
+  exit "$rc"
+}
 fail() {
-  echo "::error::FAILED stage=$STAGE elapsed=$(elapsed)m reason=$1"
-  echo "ERROR-CONTEXT-BEGIN"; tail -n 60 "$LOG" 2>/dev/null; echo "ERROR-CONTEXT-END"
+  trap - ERR
+  annotate_fail "$1" 1
+  flush_log
+  { echo "ERROR-CONTEXT-BEGIN"; tail -n 60 "$LOG" 2>/dev/null; echo "ERROR-CONTEXT-END"; } >&3
   exit 1
 }
+mkdir -p "$OUT" "$(dirname "$LOG")"
+FIFO="$(mktemp -u /tmp/ue59-log-fifo.XXXXXX)"
+if mkfifo "$FIFO" 2>/dev/null; then
+  tee -a "$LOG" < "$FIFO" >&3 &
+  TEE_PID=$!
+  exec > "$FIFO" 2>&1
+else
+  FIFO=""
+  echo "warning: log FIFO unavailable, continuing without tee" >&4
+fi
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap 'fail "unexpected error line $LINENO"' ERR
-set -e
+# -E (errtrace): ERR trap inherited inside functions/subshells, so a
+# failure inside apt_* helpers annotates instead of dying silently.
+set -eE
+# LOGGING-END
 
 # ---------- Preflight: refuse small machines before spending minutes ------
 stage preflight
