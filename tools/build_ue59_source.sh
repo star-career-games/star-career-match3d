@@ -311,11 +311,15 @@ cd "$UE"
 # .uedependencies marker, and GenerateProjectFiles then refuses with
 # "Please run Setup to download dependencies" (Avrea run 49365831458).
 # Only --exclude=<folder> is parsed, so exclude the platforms we do
-# not need and let Android+Linux download by default. Verify the
-# marker afterwards so a silent no-op Setup can never pass again.
+# not need and let Android+Linux download by default. Do NOT exclude
+# Wasm: the Linux editor link still requires Wasm's Tint library
+# (Platforms/Wasm/.../libue_tint.a) — excluding Wasm made editor-build
+# die at [7545/7547] with "ld.lld: error: cannot open libue_tint.a"
+# (Avrea runs 49366928588 and 49376457387). Verify the marker
+# afterwards so a silent no-op Setup can never pass again.
 run_setup() {
   timeout 90m ./Setup.sh --force --exclude=Win64 --exclude=Mac \
-    --exclude=IOS --exclude=TVOS --exclude=VisionOS --exclude=Wasm \
+    --exclude=IOS --exclude=TVOS --exclude=VisionOS \
     --exclude=LinuxArm64
 }
 run_setup || run_setup || fail "Setup.sh failed"
