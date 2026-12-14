@@ -153,6 +153,18 @@ echo "cores=$CORES ram=${RAM_GB}GB avail=${AVAIL_GB}GB repo=$REPO proj=$PROJ"
 curl -sfI https://codeload.github.com/UnrealEngine/UnrealEngine/zip/refs/heads/5.9 >/dev/null \
   || fail "UE 5.9 source archive unreachable"
 echo "preflight OK"
+# Cache diagnostics: the workflow restores Intermediate BEFORE this
+# script downloads the UE source, so restored editor objects already
+# sit under $UE here. Print their size so a no-op cache is visible in
+# the log instead of silently costing a full 42m recompile.
+CACHE_RESTORED=0
+if [ -d "$UE/Engine/Intermediate/Build/Linux" ]; then
+  CACHE_RESTORED=1
+  echo "cache: restored Linux editor intermediate present:"
+  du -sh "$UE/Engine/Intermediate/Build/Linux" 2>/dev/null || true
+else
+  echo "cache: NO restored Linux editor intermediate (full editor compile expected)"
+fi
 
 # ---------- System packages ----------
 stage apt
@@ -291,11 +303,23 @@ fi
 
 # ---------- UE 5.9 source ----------
 stage ue-download
-if [ ! -d "$UE/Engine" ]; then
+if [ ! -f "$UE/Engine/Build/Build.version" ]; then
   curl -L --retry 3 "https://codeload.github.com/UnrealEngine/UnrealEngine/zip/refs/heads/5.9" -o /tmp/ue59.zip
   ls -lh /tmp/ue59.zip
   unzip -q /tmp/ue59.zip -d "$HOME/ue-extract"
-  mv "$HOME/ue-extract/UnrealEngine-5.9" "$UE"
+  # $UE may already exist holding ONLY the restored cache
+  # (Engine/Intermediate/...). A plain `mv src "$UE"` would nest the
+  # source as $UE/UnrealEngine-5.9 and orphan the cache, so merge
+  # entry-by-entry: move what is absent, copy-merge what exists
+  # (the source zip ships no Intermediate, so cached objects survive).
+  mkdir -p "$UE"
+  for entry in "$HOME/ue-extract/UnrealEngine-5.9"/* \
+               "$HOME/ue-extract/UnrealEngine-5.9"/.[!.]*; do
+    [ -e "$entry" ] || continue
+    base=$(basename "$entry")
+    if [ -e "$UE/$base" ]; then cp -a "$entry/." "$UE/$base/";
+    else mv "$entry" "$UE/$base"; fi
+  done
   rm -rf "$HOME/ue-extract" /tmp/ue59.zip
 fi
 cat "$UE/Engine/Build/Build.version"
@@ -315,11 +339,20 @@ cd "$UE"
 # Wasm: the Linux editor link still requires Wasm's Tint library
 # (Platforms/Wasm/.../libue_tint.a) — excluding Wasm made editor-build
 # die at [7545/7547] with "ld.lld: error: cannot open libue_tint.a"
-# (Avrea runs 49366928588 and 49376457387). Verify the marker
-# afterwards so a silent no-op Setup can never pass again.
+# (Avrea runs 49366928588 and 49376457387). Do NOT exclude IOS/TVOS/
+# VisionOS either: AutomationTool compiles ALL platform projects at
+# first RunUAT, and IOS.Automation embeds dependency resources
+# (AutomationTool/IOS/Resources/GreenCheck.png) that --exclude=IOS
+# never downloads — android-package died with MSB3554 on exactly
+# that file after editor-build had completed (Avrea run
+# 49385462571). TVOS/VisionOS are the same Apple family and small
+# (98/81 gitdeps files), so they download too rather than failing
+# one platform per 43m run. Win64/Mac/LinuxArm64 stay excluded:
+# their AutomationTool projects embed no dependency resources
+# (checked Commit.gitdeps.xml + *.csproj locally). Verify the
+# marker afterwards so a silent no-op Setup can never pass again.
 run_setup() {
   timeout 90m ./Setup.sh --force --exclude=Win64 --exclude=Mac \
-    --exclude=IOS --exclude=TVOS --exclude=VisionOS \
     --exclude=LinuxArm64
 }
 run_setup || run_setup || fail "Setup.sh failed"
@@ -337,6 +370,17 @@ stage generate-project-files
 cd "$UE"
 timeout 30m ./GenerateProjectFiles.sh -project="$PROJ" -game -engine \
   || fail "GenerateProjectFiles failed"
+# Setup just downloaded dependency files with fresh mtimes, newer than
+# the restored objects, which can make UBT rebuild actions whose real
+# inputs did not change. Source is the same 5.9 branch every run, so
+# refresh restored intermediate mtimes to now: UBT then relinks only
+# what is genuinely missing (e.g. the final editor link).
+if [ "$CACHE_RESTORED" -eq 1 ]; then
+  echo "cache: refreshing restored intermediate timestamps"
+  find "$UE/Engine/Intermediate/Build/Linux" \
+       "$UE/Engine/Plugins" -path '*Intermediate/Build/Linux*' \
+       -exec touch {} + 2>/dev/null || true
+fi
 
 # ---------- Editor (required for cook) ----------
 stage editor-build

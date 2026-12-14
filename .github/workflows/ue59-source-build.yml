@@ -6,8 +6,14 @@ name: UE 5.9 full source build (16 vCPU external runner)
 #  - provider chosen explicitly at dispatch (never both)
 #  - hard job cap 360 min (free tier ~375 min/month at 16 vCPU each)
 #  - preflight in the script refuses small machines before spending
-#  - Intermediate/DDC cache restored before, saved even on failure
-#    (actions/cache, colocated on both providers, ~25GB/repo)
+#  - Intermediate cache restored before, saved even on failure
+#    (actions/cache, colocated on both providers, ~25GB/repo).
+#    MUST include Engine/Intermediate/Build/Linux (+ plugin Linux
+#    intermediates): the editor build is Linux Development, so caching
+#    only Build/Android saved none of the 7547 editor actions and a
+#    rerun took 42m vs 43m (Avrea 49366928588 -> 49376457387).
+#    DDC/Saved-Cooked dropped: cook not reached yet and their size
+#    risks evicting the editor objects that actually save the time.
 
 on:
   workflow_dispatch:
@@ -34,10 +40,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
+            ~/UE59/Engine/Intermediate/Build/Linux
             ~/UE59/Engine/Intermediate/Build/Android
-            ~/UE59/Engine/DerivedDataCache
+            ~/UE59/Engine/Plugins/**/Intermediate/Build/Linux
+            ~/UE59/Engine/Plugins/**/Intermediate/Build/Android
             StarCareerMatch3D/Intermediate
-            StarCareerMatch3D/Saved/Cooked
           key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
             ue59-intermediate-${{ runner.os }}-
@@ -45,15 +52,29 @@ jobs:
       - name: Full source build (preflight -> Setup -> Editor -> Android APK)
         run: bash tools/build_ue59_source.sh
 
+      - name: Prune + measure cache payload
+        if: always()
+        run: |
+          find ~/UE59/Engine/Intermediate ~/UE59/Engine/Plugins \
+            -path '*Intermediate*' \( -name '*.pdb' -o -name '*.debug' \) \
+            -delete 2>/dev/null || true
+          du -sh ~/UE59/Engine/Intermediate/Build/Linux \
+                 ~/UE59/Engine/Intermediate/Build/Android \
+                 StarCareerMatch3D/Intermediate 2>/dev/null || true
+          du -sch ~/UE59/Engine/Plugins/*/Intermediate/Build/Linux \
+                 ~/UE59/Engine/Plugins/*/*/Intermediate/Build/Linux \
+                 2>/dev/null | tail -1 || true
+
       - name: Save Intermediate cache (even on failure)
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
+            ~/UE59/Engine/Intermediate/Build/Linux
             ~/UE59/Engine/Intermediate/Build/Android
-            ~/UE59/Engine/DerivedDataCache
+            ~/UE59/Engine/Plugins/**/Intermediate/Build/Linux
+            ~/UE59/Engine/Plugins/**/Intermediate/Build/Android
             StarCareerMatch3D/Intermediate
-            StarCareerMatch3D/Saved/Cooked
           key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
 
       - name: Upload APK + log
