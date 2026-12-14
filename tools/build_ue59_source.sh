@@ -250,7 +250,8 @@ if [ ! -x "$JAVA_HOME/bin/java" ]; then
 fi
 export PATH="$JAVA_HOME/bin:$PATH"; java -version
 export ANDROID_HOME="$HOME/android-sdk" ANDROID_SDK_ROOT="$HOME/android-sdk"
-export NDKROOT="$ANDROID_HOME/ndk/27.2.12479018" NDK_ROOT="$NDKROOT"
+export NDKROOT="$ANDROID_HOME/ndk/27.2.12479018"
+export NDK_ROOT="$NDKROOT"
 if [ ! -d "$NDKROOT" ]; then
   mkdir -p "$ANDROID_HOME/cmdline-tools"
   curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
