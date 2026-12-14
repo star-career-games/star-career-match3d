@@ -69,6 +69,7 @@ echo "UBT flags: -nocompileeditor (prebuilt editor kept for cook) -build -cook -
 
 phase "buildcookrun-android"
 chown -R ue4 /workspace /opt/android-sdk /opt/jdk21 || true
+set -o pipefail
 runuser -u ue4 -- env JAVA_HOME=/opt/jdk21 ANDROID_HOME=/opt/android-sdk \
   ANDROID_SDK_ROOT=/opt/android-sdk NDKROOT=/opt/android-sdk/ndk/27.2.12479018 \
   NDK_ROOT=/opt/android-sdk/ndk/27.2.12479018 \
@@ -77,13 +78,17 @@ runuser -u ue4 -- env JAVA_HOME=/opt/jdk21 ANDROID_HOME=/opt/android-sdk \
   -project=/workspace/StarCareerMatch3D/StarCareerMatch3D.uproject \
   -platform=Android -cookflavor=ASTC -clientconfig=Development \
   -nocompileeditor -build -cook -stage -pak -archive -archivedirectory=/workspace/out \
-  -nodebuginfo -noP4 -unattended -utf8output
+  -nodebuginfo -noP4 -unattended -utf8output 2>&1 | tee /tmp/uat.log
 code=$?
+set +o pipefail
 echo "PHASE: buildcookrun-exit-$code"
 if [ "$code" -ne 0 ]; then
   echo "ERROR-CONTEXT-BEGIN"
-  grep -iE 'error|ruleserror|exception|not found|invalid|missing' /home/ue4/Library/Logs/Unreal\ Engine/LocalBuildLogs/*.txt 2>/dev/null | head -30
-  tail -n 40 /home/ue4/Library/Logs/Unreal\ Engine/LocalBuildLogs/*.txt 2>/dev/null
+  # Run 15: LocalBuildLogs was absent/empty so context was blank.
+  # Primary source is now the captured UAT output itself.
+  grep -iE 'error|ruleserror|exception|not found|invalid|missing|failed|fatal' /tmp/uat.log | tail -n 30
+  grep -iE 'error|ruleserror|exception|not found|invalid|missing' /home/ue4/Library/Logs/Unreal\ Engine/LocalBuildLogs/*.txt 2>/dev/null | head -20
+  tail -n 40 /tmp/uat.log
   echo "ERROR-CONTEXT-END"
 fi
 df -h /

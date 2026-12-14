@@ -54,7 +54,7 @@ jobs:
           cat build-result.txt
           { echo '## build-result'; echo '```'; cat build-result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$code" -ne 0 ]; then
-            CTX=$(sed -n '/ERROR-CONTEXT-BEGIN/,/ERROR-CONTEXT-END/p' docker-build.log | head -c 3500 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            CTX=$(bash tools/extract_error_context.sh docker-build.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error::$CTX"
             grep -E '^(PHASE|ERROR)' docker-build.log | tail -3 | while IFS= read -r l; do echo "::error::$l"; done
           fi
@@ -71,13 +71,4 @@ jobs:
           retention-days: 14
       - name: Publish status to build-status branch (plumbing)
         if: always()
-        run: |
-          set -x
-          cp build-result.txt /tmp/STATUS.md 2>/dev/null || echo "no result file run ${{ github.run_id }}" > /tmp/STATUS.md
-          git config user.name "build-bot"
-          git config user.email "build@localhost"
-          sudo chown -R "$(id -un)" "$GITHUB_WORKSPACE/.git" || true
-          BLOB=$(git hash-object -w /tmp/STATUS.md)
-          TREE=$(printf '100644 blob %s\tSTATUS.md\n' "$BLOB" | git mktree)
-          COMMIT=$(git commit-tree "$TREE" -m "android inject status run ${{ github.run_id }}")
-          git push -f origin "$COMMIT:refs/heads/build-status" 2>&1 | tee /tmp/push.log; test ${PIPESTATUS[0]} -eq 0 || { echo "::error::status publish failed: $(tail -3 /tmp/push.log | tr "\n" " ")"; exit 1; }
+        run: bash tools/publish_status.sh build-result.txt "${{ github.run_id }}"
