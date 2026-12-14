@@ -29,6 +29,7 @@ LOG="${BUILD_LOG:-/tmp/ue59-build.log}"
 exec 3>&1 4>&2
 ANNOTATED=0
 STAGE_ANNOTATED=0
+ERROR_ANNOTATED=0
 STAGE_LOG_OFFSET=0
 TEE_PID=""
 FIFO=""
@@ -43,9 +44,33 @@ stage() {
 # of that stage's own output goes into a ::error:: annotation (visible via
 # API), same pattern as APT-FAIL. Avrea run 49364894348 passed apt and
 # died inside android-sdk with only "process exited rc=1" visible.
+# A tail alone is NOT enough for compile stages: Avrea run 49366928588
+# reached [7545/7547] in editor-build and failed OtherCompilationError,
+# but the literal compiler/linker error sat far above the 40-line tail.
+# So first grep the WHOLE stage slice for error-pattern lines (compiler,
+# linker, UBT/UAT, OOM/killed) and emit them as ERROR-LINES annotations,
+# chunked at 6000 chars so no single annotation is truncated away.
+annotate_error_lines() { # idempotent; call AFTER flush_log
+  [ "$ERROR_ANNOTATED" -eq 0 ] || return 0
+  ERROR_ANNOTATED=1
+  local matches chunk part=1
+  matches=$(tail -n +"$(( STAGE_LOG_OFFSET + 1 ))" "$LOG" 2>/dev/null \
+    | grep -a -n -i -E 'error:|fatal error|undefined reference|undefined symbol|collect2:|ld\.lld:|ld: error|cannot find -l|OtherCompilationError|Result: Failed|BUILD FAILED|FAILED:|ninja: build stopped|No such file or directory|Permission denied|out of memory|Killed|Segmentation fault|Unhandled exception|ERROR:' \
+    | tail -n 100 | tail -c 18000 || true)
+  [ -n "$matches" ] || matches="(no error-pattern lines in stage log)"
+  while [ -n "$matches" ]; do
+    chunk=${matches:0:6000}; matches=${matches:6000}
+    chunk=${chunk//%/%25}; chunk=${chunk//$'\r'/%0D}
+    chunk=${chunk//$'\n'/%0A}
+    printf '::error::ERROR-LINES stage=%s part=%s:%%0A%s\n' \
+      "$STAGE" "$part" "$chunk" >&3
+    part=$((part + 1))
+  done
+}
 annotate_stage_tail() { # idempotent; call AFTER flush_log so $LOG is complete
   [ "$STAGE_ANNOTATED" -eq 0 ] || return 0
   STAGE_ANNOTATED=1
+  annotate_error_lines
   local tail_txt
   tail_txt=$(tail -n +"$(( STAGE_LOG_OFFSET + 1 ))" "$LOG" 2>/dev/null | tail -n 40 | tail -c 6000)
   [ -n "$tail_txt" ] || tail_txt=$(tail -n 40 "$LOG" 2>/dev/null | tail -c 6000)
