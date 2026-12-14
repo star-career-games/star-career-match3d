@@ -46,7 +46,69 @@ stage apt
 export DEBIAN_FRONTEND=noninteractive
 . /etc/os-release 2>/dev/null || true
 echo "os=${PRETTY_NAME:-unknown} version_id=${VERSION_ID:-unknown}"
-sudo apt-get update
+# APT-HELPERS-BEGIN
+# Job logs need auth via the public API, so on any apt failure the tail of
+# apt's own output goes into a ::error:: annotation (visible via API).
+APT_LOG=/tmp/apt-install.log; : > "$APT_LOG"
+apt_annotate_tail() { # $1 = label, $2 = log line offset (optional)
+  local tail_txt
+  if [ -n "${2:-}" ]; then
+    tail_txt=$(tail -n +"$(( $2 + 1 ))" "$APT_LOG" 2>/dev/null | tail -n 40 | tail -c 6000)
+  else
+    tail_txt=$(tail -n 40 "$APT_LOG" 2>/dev/null | tail -c 6000)
+  fi
+  [ -n "$tail_txt" ] || tail_txt="(apt log empty)"
+  tail_txt=${tail_txt//%/%25}; tail_txt=${tail_txt//$'\r'/%0D}
+  tail_txt=${tail_txt//$'\n'/%0A}
+  echo "::error::APT-FAIL $1 tail:%0A$tail_txt"
+}
+apt_run() { # run apt command, log output, annotate tail on failure
+  local label="$1"; shift
+  echo "+ $*"
+  local before; before=$(wc -l < "$APT_LOG")
+  set +e; sudo "$@" >>"$APT_LOG" 2>&1; local rc=$?; set -e
+  tail -n +"$(( before + 1 ))" "$APT_LOG" | tail -n 15
+  if [ "$rc" -ne 0 ]; then apt_annotate_tail "$label rc=$rc" "$before"; return "$rc"; fi
+}
+apt_fix_deps() { # repair half-configured dpkg state / broken deps
+  echo "apt: fixing dependencies (dpkg --configure -a; apt-get install -f)"
+  set +e
+  sudo dpkg --configure -a >>"$APT_LOG" 2>&1
+  sudo apt-get install -f -y >>"$APT_LOG" 2>&1; local rc=$?
+  set -e; tail -n 15 "$APT_LOG"; return "$rc"
+}
+apt_install_batches() { # install "$@" in batches of 6, isolate failures
+  local pkgs=("$@") batch=() failed=() p i
+  for ((i=0; i<${#pkgs[@]}; i+=6)); do
+    batch=("${pkgs[@]:i:6}")
+    echo "apt batch $((i/6+1)): ${batch[*]}"
+    if apt_run "batch $((i/6+1))" apt-get install -y --no-install-recommends "${batch[@]}"; then
+      continue
+    fi
+    echo "apt batch failed; fixing deps and retrying batch once"
+    apt_fix_deps || true
+    if apt_run "batch $((i/6+1)) retry" apt-get install -y --no-install-recommends "${batch[@]}"; then
+      continue
+    fi
+    echo "apt batch still failing; installing one-by-one to isolate"
+    for p in "${batch[@]}"; do
+      if apt_run "pkg $p" apt-get install -y --no-install-recommends "$p"; then
+        echo "apt ok: $p"
+      else
+        apt_fix_deps || true
+        if apt_run "pkg $p retry" apt-get install -y --no-install-recommends "$p"; then
+          echo "apt ok after dep-fix: $p"
+        else
+          echo "::error::APT-FAIL package $p could not be installed"
+          failed+=("$p")
+        fi
+      fi
+    done
+  done
+  [ "${#failed[@]}" -eq 0 ] || fail "apt packages failed to install: ${failed[*]} (see APT-FAIL annotations)"
+}
+# APT-HELPERS-END
+apt_run update apt-get update || fail "apt-get update failed (see APT-FAIL annotation)"
 # Ubuntu 24.04 renamed several libs with a t64 suffix (libasound2 ->
 # libasound2t64, libgtk-3-0 -> libgtk-3-0t64, ...). Resolve each package
 # against the actual apt indexes BEFORE installing: exact name first,
@@ -71,8 +133,9 @@ for p in "${PKGS[@]}"; do
   fi
 done
 [ "${#MISSING[@]}" -eq 0 ] || fail "apt packages not found on this Ubuntu: ${MISSING[*]}"
-echo "apt installing ${#RESOLVED[@]} packages: ${RESOLVED[*]}"
-sudo apt-get install -y "${RESOLVED[@]}"
+echo "apt installing ${#RESOLVED[@]} packages in batches of 6: ${RESOLVED[*]}"
+apt_install_batches "${RESOLVED[@]}"
+echo "apt stage OK"
 
 # ---------- JDK 21 + Android SDK/NDK (both 35 and 36: project pins 35) --
 stage android-sdk
