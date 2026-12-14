@@ -43,13 +43,36 @@ echo "preflight OK"
 
 # ---------- System packages ----------
 stage apt
-sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential git curl unzip zip python3 zstd \
-  libasound2 libatk1.0-0 libatk-bridge2.0-0 libcairo2 libfontconfig1 \
-  libfreetype6 libgbm1 libgl1 libglu1-mesa libgtk-3-0 libnss3 libpango-1.0-0 \
-  libpulse0 libudev1 libvulkan1 libx11-6 libxcomposite1 libxcursor1 \
-  libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxkbcommon0 \
-  libxrandr2 libxrender1 libxss1 libxtst6 xdg-user-dirs >/dev/null
+export DEBIAN_FRONTEND=noninteractive
+. /etc/os-release 2>/dev/null || true
+echo "os=${PRETTY_NAME:-unknown} version_id=${VERSION_ID:-unknown}"
+sudo apt-get update
+# Ubuntu 24.04 renamed several libs with a t64 suffix (libasound2 ->
+# libasound2t64, libgtk-3-0 -> libgtk-3-0t64, ...). Resolve each package
+# against the actual apt indexes BEFORE installing: exact name first,
+# then the t64 variant, then a package that Provides it. Anything still
+# unresolved fails here with its name printed, instead of apt dying
+# mid-install with output suppressed.
+PKGS=(build-essential git curl unzip zip python3 zstd
+  libasound2 libatk1.0-0 libatk-bridge2.0-0 libcairo2 libfontconfig1
+  libfreetype6 libgbm1 libgl1 libglu1-mesa libgtk-3-0 libnss3 libpango-1.0-0
+  libpulse0 libudev1 libvulkan1 libx11-6 libxcomposite1 libxcursor1
+  libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxkbcommon0
+  libxrandr2 libxrender1 libxss1 libxtst6 xdg-user-dirs)
+RESOLVED=(); MISSING=()
+for p in "${PKGS[@]}"; do
+  if apt-cache show "$p" >/dev/null 2>&1; then RESOLVED+=("$p");
+  elif apt-cache show "${p}t64" >/dev/null 2>&1; then
+    echo "apt-resolve: $p -> ${p}t64"; RESOLVED+=("${p}t64")
+  else
+    prov=$(apt-cache search --names-only "^${p}t64$" 2>/dev/null | awk 'NR==1{print $1}')
+    if [ -n "$prov" ]; then echo "apt-resolve: $p -> $prov (provides)"; RESOLVED+=("$prov");
+    else MISSING+=("$p"); fi
+  fi
+done
+[ "${#MISSING[@]}" -eq 0 ] || fail "apt packages not found on this Ubuntu: ${MISSING[*]}"
+echo "apt installing ${#RESOLVED[@]} packages: ${RESOLVED[*]}"
+sudo apt-get install -y "${RESOLVED[@]}"
 
 # ---------- JDK 21 + Android SDK/NDK (both 35 and 36: project pins 35) --
 stage android-sdk
