@@ -110,11 +110,21 @@ apt_install_batches() { # install "$@" in batches of 6, isolate failures
 # APT-HELPERS-END
 apt_run update apt-get update || fail "apt-get update failed (see APT-FAIL annotation)"
 # Ubuntu 24.04 renamed several libs with a t64 suffix (libasound2 ->
-# libasound2t64, libgtk-3-0 -> libgtk-3-0t64, ...). Resolve each package
-# against the actual apt indexes BEFORE installing: exact name first,
-# then the t64 variant, then a package that Provides it. Anything still
-# unresolved fails here with its name printed, instead of apt dying
-# mid-install with output suppressed.
+# libasound2t64, libgtk-3-0 -> libgtk-3-0t64, ...). The old names often
+# survive as VIRTUAL packages: `apt-cache show libasound2` succeeds yet
+# `apt-cache policy` reports Candidate: (none), so accepting the exact
+# name on `show` alone made apt die with "no installation candidate".
+# Resolve each package against the actual apt indexes BEFORE installing
+# and accept a name ONLY when it has a real Candidate (not "(none)"):
+# exact name first, then the t64 variant, then a package that Provides
+# it (Reverse Provides) with a real Candidate. Anything still
+# unresolved fails here with its name printed.
+# APT-RESOLVE-BEGIN
+apt_installable() { # $1 = package; true iff Candidate exists and != (none)
+  local cand
+  cand=$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/{print $2; exit}')
+  [ -n "$cand" ] && [ "$cand" != "(none)" ]
+}
 PKGS=(build-essential git curl unzip zip python3 zstd
   libasound2 libatk1.0-0 libatk-bridge2.0-0 libcairo2 libfontconfig1
   libfreetype6 libgbm1 libgl1 libglu1-mesa libgtk-3-0 libnss3 libpango-1.0-0
@@ -123,16 +133,22 @@ PKGS=(build-essential git curl unzip zip python3 zstd
   libxrandr2 libxrender1 libxss1 libxtst6 xdg-user-dirs)
 RESOLVED=(); MISSING=()
 for p in "${PKGS[@]}"; do
-  if apt-cache show "$p" >/dev/null 2>&1; then RESOLVED+=("$p");
-  elif apt-cache show "${p}t64" >/dev/null 2>&1; then
-    echo "apt-resolve: $p -> ${p}t64"; RESOLVED+=("${p}t64")
+  if apt_installable "$p"; then RESOLVED+=("$p");
+  elif apt_installable "${p}t64"; then
+    echo "apt-resolve: $p -> ${p}t64 (exact name virtual, no candidate)"
+    RESOLVED+=("${p}t64")
   else
-    prov=$(apt-cache search --names-only "^${p}t64$" 2>/dev/null | awk 'NR==1{print $1}')
+    prov=""
+    for cand_pkg in $(apt-cache showpkg "$p" 2>/dev/null \
+        | awk '/^Reverse Provides:/{f=1; next} f && NF{print $1}'); do
+      if apt_installable "$cand_pkg"; then prov="$cand_pkg"; break; fi
+    done
     if [ -n "$prov" ]; then echo "apt-resolve: $p -> $prov (provides)"; RESOLVED+=("$prov");
     else MISSING+=("$p"); fi
   fi
 done
-[ "${#MISSING[@]}" -eq 0 ] || fail "apt packages not found on this Ubuntu: ${MISSING[*]}"
+# APT-RESOLVE-END
+[ "${#MISSING[@]}" -eq 0 ] || fail "apt packages with no installable candidate on this Ubuntu: ${MISSING[*]}"
 echo "apt installing ${#RESOLVED[@]} packages in batches of 6: ${RESOLVED[*]}"
 apt_install_batches "${RESOLVED[@]}"
 echo "apt stage OK"
