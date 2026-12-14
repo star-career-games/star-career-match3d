@@ -1,0 +1,121 @@
+#!/bin/bash
+# Star Career Match3D — full UE 5.9 source build on a 16-vCPU external runner
+# (Blacksmith / Avrea). Manual dispatch only; see ue59-source-build.yml.
+# Design goals: complete build in ONE job (source -> Setup -> project files
+# -> Editor -> Android cook/package -> APK artifact), strict preflight so
+# free minutes are never burned on a doomed run, hard stage timeouts, and
+# error context always printed (annotations) on failure.
+set -u
+STAGE="preflight"
+START_TS=$(date +%s)
+REPO="${GITHUB_WORKSPACE:-$(cd "$(dirname "$0")/.." && pwd)}"
+# Repo layout differs: in CI the match3d contents are repo root.
+if [ -d "$REPO/StarCareerMatch3D" ]; then PROJ="$REPO/StarCareerMatch3D/StarCareerMatch3D.uproject";
+else PROJ="$REPO/StarCareerMatch3D.uproject"; fi
+UE="${UE_DIR:-$HOME/UE59}"
+OUT="${OUT_DIR:-$HOME/out}"
+LOG="${BUILD_LOG:-/tmp/ue59-build.log}"
+mkdir -p "$OUT" "$(dirname "$LOG")"
+exec > >(tee -a "$LOG") 2>&1
+
+elapsed() { echo $(( ($(date +%s) - START_TS) / 60 )); }
+stage() { STAGE="$1"; echo "=== STAGE $STAGE at +$(elapsed)m $(date -u +%FT%TZ) ==="; df -h / | tail -1; }
+fail() {
+  echo "::error::FAILED stage=$STAGE elapsed=$(elapsed)m reason=$1"
+  echo "ERROR-CONTEXT-BEGIN"; tail -n 60 "$LOG" 2>/dev/null; echo "ERROR-CONTEXT-END"
+  exit 1
+}
+trap 'fail "unexpected error line $LINENO"' ERR
+set -e
+
+# ---------- Preflight: refuse small machines before spending minutes ------
+stage preflight
+CORES=$(nproc); RAM_GB=$(free -g | awk '/Mem:/{print $2}')
+AVAIL_GB=$(df -BG / | tail -1 | awk '{gsub("G","",$4); print $4}')
+echo "cores=$CORES ram=${RAM_GB}GB avail=${AVAIL_GB}GB repo=$REPO proj=$PROJ"
+[ "$CORES" -ge 12 ] || fail "need >=12 cores (16 expected), got $CORES"
+[ "$RAM_GB" -ge 50 ] || fail "need >=50GB RAM, got ${RAM_GB}GB"
+[ "$AVAIL_GB" -ge 250 ] || fail "need >=250GB free disk, got ${AVAIL_GB}GB"
+[ -f "$PROJ" ] || fail "uproject not found: $PROJ"
+curl -sfI https://codeload.github.com/UnrealEngine/UnrealEngine/zip/refs/heads/5.9 >/dev/null \
+  || fail "UE 5.9 source archive unreachable"
+echo "preflight OK"
+
+# ---------- System packages ----------
+stage apt
+sudo apt-get update -qq
+sudo apt-get install -y -qq build-essential git curl unzip zip python3 zstd \
+  libasound2 libatk1.0-0 libatk-bridge2.0-0 libcairo2 libfontconfig1 \
+  libfreetype6 libgbm1 libgl1 libglu1-mesa libgtk-3-0 libnss3 libpango-1.0-0 \
+  libpulse0 libudev1 libvulkan1 libx11-6 libxcomposite1 libxcursor1 \
+  libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxkbcommon0 \
+  libxrandr2 libxrender1 libxss1 libxtst6 xdg-user-dirs >/dev/null
+
+# ---------- JDK 21 + Android SDK/NDK (both 35 and 36: project pins 35) --
+stage android-sdk
+export JAVA_HOME="$HOME/jdk21"
+if [ ! -x "$JAVA_HOME/bin/java" ]; then
+  curl -sL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk.tar.gz
+  mkdir -p "$JAVA_HOME" && tar xzf /tmp/jdk.tar.gz -C "$JAVA_HOME" --strip-components=1
+fi
+export PATH="$JAVA_HOME/bin:$PATH"; java -version
+export ANDROID_HOME="$HOME/android-sdk" ANDROID_SDK_ROOT="$HOME/android-sdk"
+export NDKROOT="$ANDROID_HOME/ndk/27.2.12479018" NDK_ROOT="$NDKROOT"
+if [ ! -d "$NDKROOT" ]; then
+  mkdir -p "$ANDROID_HOME/cmdline-tools"
+  curl -sL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdtools.zip
+  unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+  mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+    "platform-tools" "platforms;android-35" "platforms;android-36" \
+    "build-tools;35.0.1" "build-tools;36.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+fi
+[ -d "$NDKROOT" ] || fail "NDK missing at $NDKROOT"
+
+# ---------- UE 5.9 source ----------
+stage ue-download
+if [ ! -d "$UE/Engine" ]; then
+  curl -L --retry 3 "https://codeload.github.com/UnrealEngine/UnrealEngine/zip/refs/heads/5.9" -o /tmp/ue59.zip
+  ls -lh /tmp/ue59.zip
+  unzip -q /tmp/ue59.zip -d "$HOME/ue-extract"
+  mv "$HOME/ue-extract/UnrealEngine-5.9" "$UE"
+  rm -rf "$HOME/ue-extract" /tmp/ue59.zip
+fi
+cat "$UE/Engine/Build/Build.version"
+# Project was authored against 5.6 image; retarget runner copy to 5.9.
+sed -i 's/"EngineAssociation": "5.6"/"EngineAssociation": "5.9"/' "$PROJ" || true
+grep EngineAssociation "$PROJ"
+
+stage ue-setup
+cd "$UE"
+timeout 90m ./Setup.sh --force --include=Android --exclude=Win64 --exclude=Mac \
+  --exclude=IOS --exclude=TVOS --exclude=VisionOS --exclude=Wasm \
+  --exclude=LinuxArm64 || timeout 90m ./Setup.sh --force --include=Android \
+  || fail "Setup.sh failed"
+rm -rf "$UE/Templates" "$UE/Samples" "$UE/FeaturePacks" 2>/dev/null || true
+
+stage generate-project-files
+cd "$UE"
+timeout 30m ./GenerateProjectFiles.sh -project="$PROJ" -game -engine \
+  || fail "GenerateProjectFiles failed"
+
+# ---------- Editor (required for cook) ----------
+stage editor-build
+cd "$UE"
+timeout 240m ./Engine/Build/BatchFiles/Linux/Build.sh UnrealEditor Linux Development \
+  || fail "UnrealEditor build failed"
+[ -x "$UE/Engine/Binaries/Linux/UnrealEditor" ] || fail "UnrealEditor binary missing"
+
+# ---------- Android build + cook + package ----------
+stage android-package
+timeout 180m "$UE/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun \
+  -project="$PROJ" -platform=Android -clientconfig=Development \
+  -build -cook -stage -pak -archive -archivedirectory="$OUT" \
+  -noP4 -unattended -utf8output || fail "BuildCookRun Android failed"
+
+stage verify-output
+find "$OUT" -type f \( -name '*.apk' -o -name '*.aab' \) -exec ls -lh {} \;
+APK=$(find "$OUT" -name '*.apk' | head -1)
+[ -n "$APK" ] || fail "no APK produced under $OUT"
+echo "=== BUILD SUCCESS elapsed=$(elapsed)m apk=$APK ==="

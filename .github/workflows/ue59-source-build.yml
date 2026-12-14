@@ -1,0 +1,69 @@
+name: UE 5.9 full source build (16 vCPU external runner)
+
+# Complete build from full UE 5.9 source on a 16-vCPU external runner
+# (Blacksmith or Avrea) — no dev-slim image, no injection layers.
+# Manual only. Free-minute discipline:
+#  - provider chosen explicitly at dispatch (never both)
+#  - hard job cap 360 min (free tier ~375 min/month at 16 vCPU each)
+#  - preflight in the script refuses small machines before spending
+#  - Intermediate/DDC cache restored before, saved even on failure
+#    (actions/cache, colocated on both providers, ~25GB/repo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "Runner provider (16 vCPU)"
+        type: choice
+        options: [blacksmith, avrea]
+        default: blacksmith
+        required: true
+
+concurrency:
+  group: ue59-source-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ${{ inputs.provider == 'avrea' && 'avrea-ubuntu-latest-16-vcpu' || 'blacksmith-16vcpu-ubuntu-2404' }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore Intermediate cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/UE59/Engine/Intermediate/Build/Android
+            ~/UE59/Engine/DerivedDataCache
+            StarCareerMatch3D/Intermediate
+            StarCareerMatch3D/Saved/Cooked
+          key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            ue59-intermediate-${{ runner.os }}-
+
+      - name: Full source build (preflight -> Setup -> Editor -> Android APK)
+        run: bash tools/build_ue59_source.sh
+
+      - name: Save Intermediate cache (even on failure)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/UE59/Engine/Intermediate/Build/Android
+            ~/UE59/Engine/DerivedDataCache
+            StarCareerMatch3D/Intermediate
+            StarCareerMatch3D/Saved/Cooked
+          key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
+
+      - name: Upload APK + log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ue59-android-output
+          path: |
+            ~/out/**/*.apk
+            ~/out/**/*.aab
+            /tmp/ue59-build.log
+          if-no-files-found: warn
+          retention-days: 14
