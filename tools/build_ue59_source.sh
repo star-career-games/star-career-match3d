@@ -385,15 +385,37 @@ fi
 # ---------- Editor (required for cook) ----------
 stage editor-build
 cd "$UE"
-timeout 240m ./Engine/Build/BatchFiles/Linux/Build.sh UnrealEditor Linux Development \
-  || fail "UnrealEditor build failed"
+# INCREMENTAL: the editor is a stable base — it only changes when the
+# ENGINE version changes, not when game code changes. If the cache
+# restored a built editor whose stamp matches this engine's
+# Build.version, skip the ~4500-action editor compile entirely
+# (~32m saved per code-only edit; Ibrahim's explicit demand after
+# run 49431294712). The stamp is written after every successful
+# editor build and cached with Engine/Binaries/Linux.
+EDITOR_STAMP="$UE/.editor-built-stamp"
+ENGINE_VER=$(cat "$UE/Engine/Build/Build.version" 2>/dev/null | tr -d ' \n')
+SKIP_EDITOR=0
+if [ -x "$UE/Engine/Binaries/Linux/UnrealEditor" ] && [ -f "$EDITOR_STAMP" ] \
+   && [ "$(cat "$EDITOR_STAMP")" = "$ENGINE_VER" ]; then
+  SKIP_EDITOR=1
+  echo "editor-build SKIPPED: restored editor matches engine stamp"
+else
+  echo "editor-build required (no matching restored editor/stamp)"
+  timeout 240m ./Engine/Build/BatchFiles/Linux/Build.sh UnrealEditor Linux Development \
+    || fail "UnrealEditor build failed"
+  printf '%s' "$ENGINE_VER" > "$EDITOR_STAMP"
+fi
 [ -x "$UE/Engine/Binaries/Linux/UnrealEditor" ] || fail "UnrealEditor binary missing"
 
 # ---------- Android build + cook + package ----------
 stage android-package
+# -nocompileeditor: cook with the already-built editor instead of
+# recompiling editor modules because game code changed. Only the
+# game module (Android) compiles incrementally.
 timeout 180m "$UE/Engine/Build/BatchFiles/RunUAT.sh" BuildCookRun \
   -project="$PROJ" -platform=Android -clientconfig=Development \
   -build -cook -stage -pak -package -archive -archivedirectory="$OUT" \
+  -nocompileeditor \
   -noP4 -unattended -utf8output || fail "BuildCookRun Android failed"
 
 stage verify-output

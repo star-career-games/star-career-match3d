@@ -14,6 +14,14 @@ name: UE 5.9 full source build (16 vCPU external runner)
 #    rerun took 42m vs 43m (Avrea 49366928588 -> 49376457387).
 #    DDC/Saved-Cooked dropped: cook not reached yet and their size
 #    risks evicting the editor objects that actually save the time.
+#  - INCREMENTAL (stable base + code edits on top): the built editor
+#    (Engine/Binaries/Linux) + AutomationTool (Binaries/DotNET) +
+#    .editor-built-stamp are cached too. The script SKIPS the whole
+#    editor compile when the restored editor matches the engine
+#    version stamp, and passes -nocompileeditor to BuildCookRun, so
+#    a project-code-only edit compiles just the game module + cook
+#    instead of ~4500 editor actions (~32m, runs 49411957468/#14).
+#    Toolchain (JDK/SDK/NDK) is a separate FIXED-key cache.
 
 on:
   workflow_dispatch:
@@ -36,6 +44,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Stable toolchain cache: JDK21 + Android SDK/NDK never change
+      # between code edits, so they are cached under a FIXED key and
+      # only saved on a miss — no re-download on incremental builds.
+      - name: Restore toolchain cache (JDK + Android SDK/NDK)
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/jdk21
+            ~/android-sdk
+          key: ue59-toolchain-jdk21-ndk27-v1
+
       - name: Restore Intermediate cache
         uses: actions/cache/restore@v4
         with:
@@ -44,6 +64,9 @@ jobs:
             ~/UE59/Engine/Intermediate/Build/Android
             ~/UE59/Engine/Plugins/**/Intermediate/Build/Linux
             ~/UE59/Engine/Plugins/**/Intermediate/Build/Android
+            ~/UE59/Engine/Binaries/Linux
+            ~/UE59/Engine/Binaries/DotNET
+            ~/UE59/.editor-built-stamp
             StarCareerMatch3D/Intermediate
           key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
@@ -51,6 +74,15 @@ jobs:
 
       - name: Full source build (preflight -> Setup -> Editor -> Android APK)
         run: bash tools/build_ue59_source.sh
+
+      - name: Save toolchain cache (only on miss)
+        if: always() && steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/jdk21
+            ~/android-sdk
+          key: ue59-toolchain-jdk21-ndk27-v1
 
       - name: Prune + measure cache payload
         if: always()
@@ -74,6 +106,9 @@ jobs:
             ~/UE59/Engine/Intermediate/Build/Android
             ~/UE59/Engine/Plugins/**/Intermediate/Build/Linux
             ~/UE59/Engine/Plugins/**/Intermediate/Build/Android
+            ~/UE59/Engine/Binaries/Linux
+            ~/UE59/Engine/Binaries/DotNET
+            ~/UE59/.editor-built-stamp
             StarCareerMatch3D/Intermediate
           key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
 

@@ -57,6 +57,11 @@ public:
 	int32 GetAwayScore() const { return AwayScore; }
 	float GetMatchTime() const { return MatchTime; }
 	float GetStamina() const { return Stamina; }
+	/** eFootball-style camera modes, cycled with the CAM button
+	 *  (top-right) or the C key: Broadcast, Dynamic Wide, Wide,
+	 *  Long, Close. */
+	int32 GetCameraMode() const { return CameraMode; }
+	FString GetCameraModeName() const;
 	FString GetMessage() const { return MessageTimer > 0.f ? Message : FString(); }
 
 	/** Shared touch layout so input and HUD drawing always agree.
@@ -81,6 +86,7 @@ private:
 	void UpdateAI(float DeltaSeconds);
 	void UpdateBall(float DeltaSeconds);
 	void UpdateCamera(float DeltaSeconds);
+	void CycleCameraMode();
 	void AnimatePlayers(float DeltaSeconds);
 
 	void MovePlayer(FStarPlayer& Player, const FVector& DesiredVelocity,
@@ -93,7 +99,7 @@ private:
 	void DoSkill();
 	void DoDefensiveAction(int32 ButtonIndex);
 	int32 FindReceiver(bool bThrough) const;
-	void SetOwner(int32 Index);
+	void SetBallOwner(int32 Index);
 	void OnGoal(bool bHomeScored);
 	void OnOutOfBounds();
 
@@ -126,6 +132,10 @@ private:
 	int32 PresserIndex = -1;
 	float StealTimer = 0.f;
 	float CameraX = 0.f;
+	int32 CameraMode = 0; // 0 Broadcast (default, like eFootball)
+	FVector CameraPos = FVector(0.f, 5800.f, 2600.f);
+	float CameraFov = 50.f;
+	bool bCameraButtonWasHeld = false;
 	FString Message;
 	float MessageTimer = 0.f;
 	bool bResetPending = false;

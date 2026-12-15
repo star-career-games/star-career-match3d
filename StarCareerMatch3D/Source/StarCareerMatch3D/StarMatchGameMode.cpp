@@ -65,6 +65,22 @@ bool AStarMatchGameMode::HasPossession() const
 		&& Players[OwnerIndex].bHomeTeam;
 }
 
+FString AStarMatchGameMode::GetCameraModeName() const
+{
+	static const TCHAR* Names[5] = {
+		TEXT("Broadcast"), TEXT("Dynamic Wide"), TEXT("Wide"),
+		TEXT("Long"), TEXT("Close"),
+	};
+	return Names[FMath::Clamp(CameraMode, 0, 4)];
+}
+
+void AStarMatchGameMode::CycleCameraMode()
+{
+	CameraMode = (CameraMode + 1) % 5;
+	Message = FString::Printf(TEXT("Camera: %s"), *GetCameraModeName());
+	MessageTimer = 1.2f;
+}
+
 void AStarMatchGameMode::GetTouchLayout(float Width, float Height,
 	FVector2D& StickCentre, float& StickRadius,
 	TArray<FVector2D>& ButtonCentres, TArray<float>& ButtonRadii)
@@ -347,7 +363,7 @@ void AStarMatchGameMode::ResetKickoff(bool bHomeBall)
 	BallVelocity = FVector::ZeroVector;
 	ReceiverIndex = -1;
 	// Home striker (4) or away striker (9) takes the kickoff.
-	SetOwner(bHomeBall ? 4 : 9);
+	SetBallOwner(bHomeBall ? 4 : 9);
 	ControlledIndex = 4;
 	CameraX = 0.f;
 }
@@ -363,7 +379,7 @@ FVector AStarMatchGameMode::BallPos() const
 	return BallActor ? BallActor->GetActorLocation() : FVector::ZeroVector;
 }
 
-void AStarMatchGameMode::SetOwner(int32 Index)
+void AStarMatchGameMode::SetBallOwner(int32 Index)
 {
 	OwnerIndex = Index;
 	if (Index >= 0 && Players.IsValidIndex(Index))
@@ -450,6 +466,15 @@ void AStarMatchGameMode::ReadInput(float DeltaSeconds)
 				JoystickTouch = Touch.Id;
 			}
 		}
+		else if (Touch.Pos.X > W * 0.86f && Touch.Pos.Y < H * 0.14f)
+		{
+			// CAM button (top-right): cycle camera mode on press.
+			if (!bCameraButtonWasHeld)
+			{
+				CycleCameraMode();
+			}
+			bCameraButtonWasHeld = true;
+		}
 		else
 		{
 			for (int32 b = 0; b < Centres.Num(); ++b)
@@ -464,6 +489,20 @@ void AStarMatchGameMode::ReadInput(float DeltaSeconds)
 	if (!bStickActive)
 	{
 		JoystickTouch = -1;
+	}
+	{
+		bool bCamTouched = false;
+		for (const FTouchPoint& Touch : Touches)
+		{
+			if (Touch.Pos.X > W * 0.86f && Touch.Pos.Y < H * 0.14f)
+			{
+				bCamTouched = true;
+			}
+		}
+		if (!bCamTouched)
+		{
+			bCameraButtonWasHeld = false;
+		}
 	}
 
 	// Keyboard fallback (W = up-screen = far touchline = -Y,
@@ -483,6 +522,7 @@ void AStarMatchGameMode::ReadInput(float DeltaSeconds)
 	if (Controller->WasInputKeyJustPressed(EKeys::K)) ButtonHeld[1] = true;
 	if (Controller->WasInputKeyJustPressed(EKeys::L)) ButtonHeld[2] = true;
 	if (Controller->WasInputKeyJustPressed(EKeys::U)) ButtonHeld[4] = true;
+	if (Controller->WasInputKeyJustPressed(EKeys::C)) CycleCameraMode();
 
 	// Button actions fire on the press edge, sprint is held.
 	auto Pressed = [this](int32 b) { return ButtonHeld[b] && !ButtonWasHeld[b]; };
@@ -658,7 +698,7 @@ void AStarMatchGameMode::DoDefensiveAction(int32 ButtonIndex)
 	const float Reach = ButtonIndex == 4 ? 190.f : 140.f;
 	if (ToBall.Size2D() < Reach && OwnerIndex >= 0 && !Players[OwnerIndex].bHomeTeam)
 	{
-		SetOwner(ControlledIndex);
+		SetBallOwner(ControlledIndex);
 		Message = TEXT("BALL WON");
 		MessageTimer = 1.f;
 	}
@@ -824,7 +864,7 @@ void AStarMatchGameMode::UpdateAI(float DeltaSeconds)
 			if (StealTimer > 0.5f)
 			{
 				StealTimer = 0.f;
-				SetOwner(ClosestIndex);
+				SetBallOwner(ClosestIndex);
 				Message = Players[ClosestIndex].bHomeTeam
 					? TEXT("BALL WON") : TEXT("BALL LOST");
 				MessageTimer = 1.f;
@@ -958,7 +998,7 @@ void AStarMatchGameMode::OnOutOfBounds()
 	if (Best >= 0)
 	{
 		Players[Best].Root->SetActorLocation(FVector(Ball.X, Ball.Y, 0.f));
-		SetOwner(Best);
+		SetBallOwner(Best);
 	}
 	else
 	{
@@ -1034,7 +1074,7 @@ void AStarMatchGameMode::UpdateBall(float DeltaSeconds)
 					if (BallVelocity.Size2D() < 1750.f)
 					{
 						ReceiverIndex = -1;
-						SetOwner(Keeper);
+						SetBallOwner(Keeper);
 						Message = TEXT("SAVED!");
 						MessageTimer = 1.2f;
 					}
@@ -1077,7 +1117,7 @@ void AStarMatchGameMode::UpdateBall(float DeltaSeconds)
 			if (Pickup >= 0)
 			{
 				ReceiverIndex = -1;
-				SetOwner(Pickup);
+				SetBallOwner(Pickup);
 				Ball = BallPos();
 			}
 		}
@@ -1128,16 +1168,39 @@ void AStarMatchGameMode::UpdateCamera(float DeltaSeconds)
 		return;
 	}
 	const FVector Ball = BallPos();
-	// Follow the ball along the pitch, clamped so both goals stay
-	// reachable in frame; look slightly ahead of the ball.
-	const float TargetX = FMath::Clamp(Ball.X * 0.68f, -3000.f, 3000.f);
+	// eFootball-style modes: distance/height/FOV and how tightly
+	// the camera follows the ball along the pitch. Broadcast is
+	// the default; Dynamic Wide pulls back as play nears a goal.
+	struct FCamMode { float DistY; float Height; float Fov; float Follow; float ClampX; };
+	static const FCamMode Modes[5] = {
+		{ 5800.f, 2600.f, 50.f, 0.68f, 3000.f }, // Broadcast
+		{ 7200.f, 3400.f, 55.f, 0.55f, 2600.f }, // Dynamic Wide
+		{ 8600.f, 4200.f, 58.f, 0.45f, 2200.f }, // Wide
+		{ 5000.f, 1800.f, 42.f, 0.80f, 3400.f }, // Long
+		{ 3800.f, 1500.f, 48.f, 0.90f, 3800.f }, // Close
+	};
+	const FCamMode& Mode = Modes[FMath::Clamp(CameraMode, 0, 4)];
+	float DistY = Mode.DistY;
+	float Height = Mode.Height;
+	if (CameraMode == 1)
+	{
+		const float NearGoal = FMath::Clamp(
+			FMath::Abs(Ball.X) / PitchHalfX, 0.f, 1.f);
+		DistY += NearGoal * 900.f;
+		Height += NearGoal * 500.f;
+	}
+	const float TargetX = FMath::Clamp(Ball.X * Mode.Follow,
+		-Mode.ClampX, Mode.ClampX);
 	CameraX = FMath::FInterpTo(CameraX, TargetX, DeltaSeconds, 2.2f);
-	const FVector CamPos(CameraX, 5800.f, 2600.f);
+	const FVector TargetPos(CameraX, DistY, Height);
+	CameraPos = FMath::VInterpTo(CameraPos, TargetPos, DeltaSeconds, 3.f);
+	CameraFov = FMath::FInterpTo(CameraFov, Mode.Fov, DeltaSeconds, 3.f);
 	const FVector LookAt(FMath::Clamp(Ball.X * 0.85f, -3800.f, 3800.f),
 		Ball.Y * 0.25f, 0.f);
-	BroadcastCamera->SetActorLocation(CamPos);
+	BroadcastCamera->SetActorLocation(CameraPos);
 	BroadcastCamera->SetActorRotation(
-		UKismetMathLibrary::FindLookAtRotation(CamPos, LookAt));
+		UKismetMathLibrary::FindLookAtRotation(CameraPos, LookAt));
+	BroadcastCamera->GetCameraComponent()->SetFieldOfView(CameraFov);
 }
 
 void AStarMatchGameMode::AnimatePlayers(float DeltaSeconds)
@@ -1280,6 +1343,14 @@ void AStarMatchHUD::DrawHUD()
 		H * 0.015f, H * 0.60f, H * 0.062f);
 	DrawCentredText(Score, FVector2D(W * 0.5f, H * 0.046f),
 		FLinearColor::White, TextScale);
+
+	// CAM button (top-right): tap to cycle camera mode.
+	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.45f), W * 0.865f,
+		H * 0.015f, W * 0.125f, H * 0.062f);
+	DrawCentredText(
+		FString::Printf(TEXT("CAM: %s"), *Game->GetCameraModeName()),
+		FVector2D(W * 0.9275f, H * 0.046f),
+		FLinearColor::White, TextScale * 0.85f);
 
 	const FString Message = Game->GetMessage();
 	if (!Message.IsEmpty())
