@@ -406,6 +406,27 @@ else
   printf '%s' "$ENGINE_VER" > "$EDITOR_STAMP"
 fi
 [ -x "$UE/Engine/Binaries/Linux/UnrealEditor" ] || fail "UnrealEditor binary missing"
+# Project editor target receipt: cook resolves the editor exe via
+# ProjectUtils.GetEditorForProject, which unconditionally reads
+# <Project>/Binaries/Linux/StarCareerMatch3DEditor.target. Building
+# the engine's UnrealEditor target does NOT generate that receipt,
+# and -nocompileeditor (below) stops UAT from building the project
+# editor target itself — so cook died with FileNotFoundException on
+# the receipt after Android compile had succeeded (Avrea run
+# 49436833836). Build the project editor target explicitly here:
+# incremental via cached intermediates (only the game module
+# recompiles when its code changed, keeping the cooked module
+# current), and it regenerates the receipt every run. Project
+# Binaries are also cached by the workflow as a second layer.
+PROJ_DIR=$(dirname "$PROJ")
+EDITOR_RECEIPT="$PROJ_DIR/Binaries/Linux/StarCareerMatch3DEditor.target"
+echo "building project editor target (receipt: $EDITOR_RECEIPT)"
+timeout 90m ./Engine/Build/BatchFiles/Linux/Build.sh \
+  StarCareerMatch3DEditor Linux Development -project="$PROJ" \
+  || fail "StarCareerMatch3DEditor build failed"
+[ -f "$EDITOR_RECEIPT" ] \
+  || fail "editor receipt missing after project editor build: $EDITOR_RECEIPT"
+echo "editor receipt present: $EDITOR_RECEIPT"
 
 # ---------- Android build + cook + package ----------
 stage android-package

@@ -19,7 +19,13 @@ name: UE 5.9 full source build (16 vCPU external runner)
 #    .editor-built-stamp are cached too. The script SKIPS the whole
 #    editor compile when the restored editor matches the engine
 #    version stamp, and passes -nocompileeditor to BuildCookRun, so
-#    a project-code-only edit compiles just the game module + cook
+#    a project-code-only edit compiles just the game module + cook.
+#    Project Binaries are cached too: cook reads the project editor
+#    receipt (Binaries/Linux/StarCareerMatch3DEditor.target) via
+#    GetEditorForProject, and -nocompileeditor means UAT will not
+#    regenerate it (Avrea run 49436833836 died on the missing
+#    receipt); the script also rebuilds the project editor target
+#    incrementally every run so the receipt always exists.
 #    instead of ~4500 editor actions (~32m, runs 49411957468/#14).
 #    Toolchain (JDK/SDK/NDK) is a separate FIXED-key cache.
 
@@ -68,6 +74,7 @@ jobs:
             ~/UE59/Engine/Binaries/DotNET
             ~/UE59/.editor-built-stamp
             StarCareerMatch3D/Intermediate
+            StarCareerMatch3D/Binaries
           key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
             ue59-intermediate-${{ runner.os }}-
@@ -110,6 +117,7 @@ jobs:
             ~/UE59/Engine/Binaries/DotNET
             ~/UE59/.editor-built-stamp
             StarCareerMatch3D/Intermediate
+            StarCareerMatch3D/Binaries
           key: ue59-intermediate-${{ runner.os }}-${{ github.run_id }}
 
       - name: Upload APK + log
