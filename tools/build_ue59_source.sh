@@ -405,14 +405,22 @@ APK=$(find "$OUT" -name '*.apk' | head -1)
 # ../../../StarCareerMatch3D/StarCareerMatch3D.uproject" — the data
 # container carrying the descriptor was not readable on device.
 # Never upload such an APK again without evidence: list the APK
-# assets, require a data container asset (.pak/.obb/.utoc) inside
-# the APK (bPackageDataInsideApk=True), and print the staged
-# command line if present, so the next failure is diagnosable from
-# the log instead of from the phone.
+# assets, require a data container asset inside the APK
+# (bPackageDataInsideApk=True), and print the staged command line
+# if present, so the next failure is diagnosable from the log
+# instead of from the phone.
+# NOTE the container's in-APK name: with data packaged inside the
+# APK, UBT copies the staged OBB to assets/main.obb.png — the
+# ".png" suffix is deliberate, to turn off APK compression
+# (UEDeployAndroid.cs: "Need a rename to turn off compression").
+# Run 49422340647 packaged correctly (assets/main.obb.png,
+# 50,402,996 bytes) but this check only accepted names ENDING in
+# .pak/.obb/.utoc, so it false-failed verify-output after a good
+# package. Accept the .obb.png form explicitly.
 echo "APK assets:"
 unzip -l "$APK" | grep -iE 'assets/|\.pak|\.obb|\.utoc|\.ucas|UECommandLine' || true
-if ! unzip -l "$APK" | grep -qiE '\.(pak|obb|utoc)([[:space:]]|$)'; then
-  fail "APK has no data container asset (.pak/.obb/.utoc): descriptor would not be found on device"
+if ! unzip -l "$APK" | grep -qiE '\.(pak|obb|utoc)(\.png)?([[:space:]]|$)'; then
+  fail "APK has no data container asset (.pak/.obb/.obb.png/.utoc): descriptor would not be found on device"
 fi
 echo "UECommandLine.txt in APK (if any):"
 unzip -p "$APK" 'assets/UECommandLine.txt' 2>/dev/null || echo "(none in assets)"
