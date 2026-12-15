@@ -427,6 +427,30 @@ timeout 90m ./Engine/Build/BatchFiles/Linux/Build.sh \
 [ -f "$EDITOR_RECEIPT" ] \
   || fail "editor receipt missing after project editor build: $EDITOR_RECEIPT"
 echo "editor receipt present: $EDITOR_RECEIPT"
+# Cook helper binaries: ShaderCompileWorker is a SEPARATE target —
+# neither the UnrealEditor target nor the project editor target
+# builds it, and the stamp-skip assumes restored Binaries/Linux is
+# complete, which it was not for this binary. Cook died at
+# "Compiling global changed shaders" with "Couldn't launch
+# .../Binaries/Linux/ShaderCompileWorker! Make sure you build
+# ShaderCompileWorker" (Avrea run 49445325927). Build it (and
+# UnrealPak, which -pak needs) explicitly before BuildCookRun —
+# incremental via cached intermediates — then verify the whole
+# Binaries/Linux set cook/package relies on, failing loudly here
+# instead of 50m into the cook.
+for HELPER in ShaderCompileWorker UnrealPak; do
+  echo "building cook helper target: $HELPER"
+  timeout 90m ./Engine/Build/BatchFiles/Linux/Build.sh \
+    "$HELPER" Linux Development \
+    || fail "$HELPER build failed"
+done
+echo "Binaries/Linux completeness check:"
+ls -lh "$UE/Engine/Binaries/Linux" | head -40
+for BIN in UnrealEditor ShaderCompileWorker UnrealPak; do
+  [ -x "$UE/Engine/Binaries/Linux/$BIN" ] \
+    || fail "required binary missing: Engine/Binaries/Linux/$BIN"
+  echo "present: Engine/Binaries/Linux/$BIN"
+done
 
 # ---------- Android build + cook + package ----------
 stage android-package
