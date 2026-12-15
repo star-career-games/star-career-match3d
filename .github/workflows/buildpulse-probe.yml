@@ -1,0 +1,53 @@
+name: BuildPulse runner probe (no-card size)
+
+# Short manual probe for BuildPulse's no-card runner size.
+# Official docs (docs.buildpulse.io/runners/quickstart, read
+# 2026-12-15): no credit card to start, 3,000 free minutes/month
+# of the x64 2x runner; without a card on file the available
+# sizes are x64 2x, arm64 2x and the 4x Docker builders —
+# larger sizes show "Add a card". Setup required first (browser,
+# account owner): sign up, install the BuildPulse GitHub App on
+# the star-career-games org, Runners -> Setup -> Activate
+# Runners, add the x64 2x size, and allow public repositories
+# in the org runner group.
+#
+# STRICT LIMITS: manual dispatch only, 5-minute hard cap, one
+# job, prints specs only. It does NOT build Unreal: the 2-vCPU
+# no-card size is below this project's build preflight
+# (>=12 cores, >=50GB RAM, >=250GB free disk in
+# tools/build_ue59_source.sh), so a full UE build must not be
+# dispatched here without a card — and no card will be added.
+# The probe exists to verify activation/label/disk/cache only.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: buildpulse-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: bp-ubuntu-latest-x64-2x
+    timeout-minutes: 5
+    steps:
+      - name: Print runner specs and verdict vs UE preflight
+        run: |
+          set -e
+          CORES=$(nproc)
+          RAM_GB=$(free -g | awk '/Mem:/{print $2}')
+          AVAIL_GB=$(df -BG / | tail -1 | awk '{gsub("G","",$4); print $4}')
+          echo "cores=$CORES ram=${RAM_GB}GB avail=${AVAIL_GB}GB"
+          lscpu | grep -E 'Model name|^CPU\(s\):' || true
+          free -h
+          df -h /
+          uname -a
+          head -3 /etc/os-release
+          docker --version || echo "docker: not found"
+          git --version
+          echo "=== Verdict vs UE build preflight (>=12 cores, >=50GB RAM, >=250GB free) ==="
+          if [ "$CORES" -ge 12 ] && [ "$RAM_GB" -ge 50 ] && [ "$AVAIL_GB" -ge 250 ]; then
+            echo "UE-PREFLIGHT: PASS"
+          else
+            echo "UE-PREFLIGHT: FAIL (expected on no-card 2x) - do not dispatch the UE build here"
+          fi
