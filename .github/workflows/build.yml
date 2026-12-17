@@ -1,11 +1,12 @@
 name: Build PitchFrame
 on:
   push:
-    branches: [pitchframe]
+    branches: [pitchframe-blacksmith]
   workflow_dispatch:
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
