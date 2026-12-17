@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.PitchFrame" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:colorBackground">#0D1117</item>
+        <item name="colorPrimary">#22C55E</item>
+        <item name="colorOnPrimary">#052E16</item>
+    </style>
+</resources>

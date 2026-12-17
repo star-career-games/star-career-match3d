@@ -1,0 +1,131 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 9, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uPrevTex;
+layout(set = 0, binding = 1) uniform sampler2D uCurrTex;
+
+layout(std430, set = 0, binding = 2) buffer MotionState {
+    float flowX;
+    float flowY;
+    float meanAbsDiff;
+    uint  sceneCut;
+    uint  conflictTiles;
+} uMotion;
+
+layout(push_constant) uniform MotionPush {
+    vec4 hudRects[5];
+    uint hudCount;
+    float sceneCutThreshold;
+} pc;
+
+shared float sIxIx[144];
+shared float sIyIy[144];
+shared float sIxIy[144];
+shared float sIxIt[144];
+shared float sIyIt[144];
+shared float sMad[144];
+shared uint  sValid[144];
+
+float luma(vec3 rgb) {
+    return dot(rgb, vec3(0.299, 0.587, 0.114));
+}
+
+bool inHud(vec2 uv) {
+    for (uint i = 0u; i < pc.hudCount && i < 5u; ++i) {
+        vec4 r = pc.hudRects[i];
+        if (uv.x >= r.x && uv.x <= r.z && uv.y >= r.y && uv.y <= r.w) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    vec2 cellBase = vec2(gl_LocalInvocationID.xy) / vec2(16.0, 9.0);
+    vec2 stepUV = vec2(1.0 / 160.0, 1.0 / 90.0);
+
+    float ixix = 0.0, iyiy = 0.0, ixiy = 0.0;
+    float ixit = 0.0, iyit = 0.0;
+    float mad = 0.0;
+    uint valid = 0u;
+
+    for (int sy = 1; sy <= 8; sy += 2) {
+        for (int sx = 1; sx <= 8; sx += 2) {
+            vec2 uv = cellBase + vec2(float(sx), float(sy)) * stepUV;
+            if (inHud(uv)) continue;
+
+            float c0  = luma(texture(uPrevTex, uv).rgb);
+            float c1  = luma(texture(uCurrTex, uv).rgb);
+            float cxp = luma(texture(uPrevTex, uv + vec2(stepUV.x, 0.0)).rgb);
+            float cxm = luma(texture(uPrevTex, uv - vec2(stepUV.x, 0.0)).rgb);
+            float cyp = luma(texture(uPrevTex, uv + vec2(0.0, stepUV.y)).rgb);
+            float cym = luma(texture(uPrevTex, uv - vec2(0.0, stepUV.y)).rgb);
+
+            float ix = (cxp - cxm) * 0.5;
+            float iy = (cyp - cym) * 0.5;
+            float it = c1 - c0;
+
+            ixix += ix * ix;
+            iyiy += iy * iy;
+            ixiy += ix * iy;
+            ixit += ix * it;
+            iyit += iy * it;
+            mad  += abs(it);
+            valid++;
+        }
+    }
+
+    sIxIx[lid] = ixix;
+    sIyIy[lid] = iyiy;
+    sIxIy[lid] = ixiy;
+    sIxIt[lid] = ixit;
+    sIyIt[lid] = iyit;
+    sMad[lid]  = mad;
+    sValid[lid] = valid;
+
+    barrier();
+
+    if (lid == 0u) {
+        float A = 0.0, B = 0.0, C = 0.0, D = 0.0, E = 0.0, totalMad = 0.0;
+        uint totalValid = 0u;
+        for (uint i = 0u; i < 144u; ++i) {
+            A += sIxIx[i];
+            B += sIyIy[i];
+            C += sIxIy[i];
+            D += sIxIt[i];
+            E += sIyIt[i];
+            totalMad += sMad[i];
+            totalValid += sValid[i];
+        }
+
+        float meanDiff = (totalValid > 0u) ? (totalMad / float(totalValid)) : 0.0;
+        bool isCut = (meanDiff > pc.sceneCutThreshold);
+
+        // Tikhonov damping prevents division-by-near-zero explosions on low-texture regions
+        float reg = 0.15;
+        A += reg;
+        B += reg;
+        float det = A * B - C * C;
+
+        vec2 flowPx = vec2(0.0);
+        // Deadzone: if scene is nearly static, output exact zero flow (eliminates idle flicker!)
+        if (!isCut && meanDiff > 0.006 && abs(det) > 1e-3) {
+            flowPx.x = -(B * D - C * E) / det;
+            flowPx.y = -(A * E - C * D) / det;
+            // Sane clamp for 60fps camera pan (max ~3 grid px = ~45 screen px per 16.67ms frame)
+            flowPx = clamp(flowPx, vec2(-3.0), vec2(3.0));
+        }
+
+        vec2 newFlowUV = flowPx * stepUV;
+        vec2 prevFlowUV = vec2(uMotion.flowX, uMotion.flowY);
+        // Temporal smoothing dampens frame-to-frame jitter
+        vec2 smoothFlow = isCut ? vec2(0.0) : mix(prevFlowUV, newFlowUV, 0.55);
+
+        uMotion.flowX = smoothFlow.x;
+        uMotion.flowY = smoothFlow.y;
+        uMotion.meanAbsDiff = meanDiff;
+        uMotion.sceneCut = isCut ? 1u : 0u;
+        uMotion.conflictTiles = 0u;
+    }
+}

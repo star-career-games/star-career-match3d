@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">PitchFrame 60→120Hz</string>
+    <string name="a11y_label">PitchFrame 120Hz Overlay (Game Touch)</string>
+    <string name="a11y_description">Presentation-only overlay so touches pass through to eFootball on Android 12-15. Reads no screen content.</string>
+</resources>
